@@ -21,3 +21,6 @@ keybind = shift+enter=text:\n
 
 bell-features = attention,title,audio,system,border
 bell-audio-path = ~/.config/ghostty/sounds/bell.wav
+
+# Restore windows, tabs, splits and cwds after quit/reboot; bin/ghostty-sessions resumes the Claude sessions in them
+window-save-state = always

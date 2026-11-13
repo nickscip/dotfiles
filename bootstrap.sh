@@ -38,6 +38,11 @@ done
 GIT_ALIASES="~/Developer/Personal/dotfiles/git/aliases.gitconfig"
 git config --global --get-all include.path | grep -qxF "$GIT_ALIASES" || git config --global --add include.path "$GIT_ALIASES"
 
+# Save Ghostty layout + Claude sessions every 5 min; resume them after a reboot
+mkdir -p "$HOME/.local/bin"
+ln -sf "$DOTFILES/bin/ghostty-sessions" "$HOME/.local/bin/ghostty-sessions"
+"$DOTFILES/bin/ghostty-sessions" install
+
 # Neovim config lives in its own repo
 [ -d "$HOME/.config/nvim" ] || git clone git@github.com:nickscip/nvim.git "$HOME/.config/nvim"
 # Install plugins at their locked versions, then the LSP servers
