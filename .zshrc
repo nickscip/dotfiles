@@ -284,5 +284,7 @@ if [ -f "$HOME/google-cloud-sdk/completion.zsh.inc" ]; then . "$HOME/google-clou
 export PATH="$PATH:$HOME/.lmstudio/bin"
 # End of LM Studio CLI section
 
+command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
+
 # Must stay last: highlights based on every widget defined above
 source /opt/homebrew/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
