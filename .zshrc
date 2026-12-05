@@ -288,3 +288,13 @@ command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
 
 # Must stay last: highlights based on every widget defined above
 source /opt/homebrew/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+
+# bun completions
+[ -s "/Users/nick/.bun/_bun" ] && source "/Users/nick/.bun/_bun"
+
+# perfect
+export PATH=/Users/nick/.perfect/bin:$PATH
+
+# added by the peach installer; delete this block to remove peach from your shell
+export PATH="/Users/nick/.local/bin:$PATH"
+eval "$(command peach __shell-init zsh)"
