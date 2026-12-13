@@ -5,6 +5,9 @@
     "./plugins/go-usage",
     "./plugins/worktree"
   ],
+  "tabs": {
+    "mode": "off"
+  },
   "session": {
     "permissions": "autoaccept",
     "sidebar": "hide"
