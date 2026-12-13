@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Fast pre-flight check for the OpenCode Go request budget.
+
+Reads the window state that the go-throttle plugin writes on every Go request.
+Completes in milliseconds, so an agent can check before spawning Go subagents
+instead of starting lanes that would immediately queue.
+
+  oc-go-budget              # show used/free and time until the next free slot
+  oc-go-budget --need 2     # exit 0 if 2 slots are free now, else exit 1
+  oc-go-budget --json       # machine-readable
+
+Exit codes: 0 = enough free slots (or plain report), 1 = not enough, 2 = no state.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+STATE = os.environ.get(
+    "OPENCODE_GO_STATE", f"{HOME}/.local/state/opencode/go-throttle.json"
+)
+DEFAULT_LIMIT = 45
+WINDOW = 60_000
+
+
+def load():
+    try:
+        with open(STATE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        limit = int(data.get("limit") or DEFAULT_LIMIT)
+        window = int(data.get("window") or WINDOW)
+        sent = [int(t) for t in (data.get("sent") or []) if isinstance(t, (int, float))]
+        return limit, window, sent, True
+    except (OSError, ValueError, TypeError):
+        return DEFAULT_LIMIT, WINDOW, [], False
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--need", type=int, default=None, help="free slots required now")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    limit, window, sent, has_state = load()
+    now = int(time.time() * 1000)
+    active = [t for t in sent if 0 <= now - t < window]
+    free = max(0, limit - len(active))
+    wait_ms = 0 if free > 0 or not active else window - (now - active[0])
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "limit": limit,
+                    "used": len(active),
+                    "free": free,
+                    "wait_ms": wait_ms,
+                    "has_state": has_state,
+                }
+            )
+        )
+    else:
+        wait = "now" if wait_ms <= 0 else f"in {wait_ms / 1000:.1f}s"
+        print(f"go budget: {len(active)}/{limit} used, {free} free, next slot {wait}")
+        if not has_state:
+            print("(no window state yet; assuming the full budget is free)")
+
+    if args.need is not None:
+        return 0 if free >= args.need else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

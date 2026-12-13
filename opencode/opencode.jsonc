@@ -1,0 +1,133 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Default for new sessions: keeps the primary interactive agents (build, plan)
+  // on OpenCode Go. Subagents are routed to OpenRouter below.
+  "model": "opencode-go/deepseek-v4.1-flash",
+  // One switch instead of listing every Console model: deny the plain `opencode`
+  // provider. Go models live under the separate `opencode-go` provider, so the
+  // subscription keeps working while every Console pay-as-you-go (and free) model
+  // disappears from the catalog, so a stray subagent model override cannot bill it.
+  "policies": [
+    { "action": "provider.use", "resource": "opencode", "effect": "deny" }
+  ],
+  // Keep more of the current work verbatim than the 15k default; the tail is what the
+  // model uses to stay on task across a compaction.
+  "compaction": {
+    "auto": true,
+    "background": true,
+    "keep": { "tokens": 48000 }
+  },
+  // Documented experimental: 1 (the default) means only the root session can
+  // spawn subagents. 2 lets a subagent spawn one level further (lead -> manager
+  // -> worker). It bounds recursion; it is not a general loop detector.
+  "experimental": {
+    "subagent_depth": 2
+  },
+  // Two usage patterns:
+  //  - Cruising: no subagents. build/plan, title, summary and compaction all run on
+  //    the Go subscription. general/explore stay unpinned so they inherit Go if used.
+  //  - Subagent fan-out: pick explicit lanes. go-high/go-low use the Go allowance,
+  //    or-high/or-low use OpenRouter so a burst does not eat the 50 RPM Go budget.
+  // Nested subagents inherit the immediate parent session's model, so a child spawned
+  // inside a lane stays in that lane; spawned inside an unpinned agent it follows
+  // whatever that parent resolved to.
+  "agents": {
+    "title": { "model": "opencode-go/deepseek-v4.1-flash#low" },
+    "summary": { "model": "opencode-go/deepseek-v4.1-flash#low" },
+    "compaction": { "model": "opencode-go/deepseek-v4-pro#high" },
+    // Go lanes: cheapest (subscription) but they share the 50 RPM Go budget with
+    // build/plan, title, summary and compaction. go-throttle keeps Go under
+    // OPENCODE_GO_RPM (default 45).
+    "go-high": {
+      "description": "Subagent on the OpenCode Go subscription (DeepSeek Flash, high thinking). Cheapest lane for complex work; shares the 50 RPM Go budget.",
+      "mode": "subagent",
+      "model": "opencode-go/deepseek-v4.1-flash#high"
+    },
+    "go-low": {
+      "description": "Subagent on the OpenCode Go subscription (DeepSeek Flash, low thinking). Cheapest lane for simple work; shares the 50 RPM Go budget.",
+      "mode": "subagent",
+      "model": "opencode-go/deepseek-v4.1-flash#low"
+    },
+    // OpenRouter lanes: no Go RPM cost. Use these for wide fan-out or when the Go
+    // budget is already busy. or-high for complex work, or-low for quick lookups.
+    "or-high": {
+      "description": "Subagent on OpenRouter (DeepSeek Flash 1017, high thinking). Use for fan-out or when the Go 50 RPM budget is busy.",
+      "mode": "subagent",
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1017#high"
+    },
+    "or-low": {
+      "description": "Subagent on OpenRouter (DeepSeek Flash 1017, low thinking). Use for quick fan-out work or when the Go 50 RPM budget is busy.",
+      "mode": "subagent",
+      "model": "openrouter/deepseek/deepseek-v4.1-flash-1017#low"
+    }
+  },
+  "providers": {
+    "openrouter": {
+      "models": {
+        // Pin OpenRouter routing to the cheap, cache-friendly providers first with
+        // fallback allowed. No model-level reasoningEffort: it would be merged as a
+        // second effort field alongside the per-agent variant.
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "body": {
+            "provider": {
+              "order": ["DeepInfra", "Cohere", "Relace", "DeepSeek"],
+              "allow_fallbacks": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "excel": {
+        "type": "local",
+        "command": [
+          "/Users/nick/.local/bin/uvx",
+          "excel-mcp-server",
+          "stdio",
+          "--tools",
+          "data,tables,formatting,sheets"
+        ]
+      },
+      // Slack MCP (community server). Read access everywhere; posting and
+      // reactions only in the channels listed below.
+      // The token is read from the macOS Keychain by slack-mcp-server-opencode.
+      "slack": {
+        "type": "local",
+        "command": [
+          "/Users/nick/.local/bin/slack-mcp-server-opencode"
+        ],
+        "environment": {
+          // Posting and reactions are limited to these channels:
+          // #all-8kedu, #docs, #dev, #social. Add more channel IDs as needed.
+          "SLACK_MCP_ADD_MESSAGE_TOOL": "C0BHRM7CT6K,C0C2CSDGD24,C0BJ89Z6DNW,C0BJ0QK5T35",
+          "SLACK_MCP_REACTION_TOOL": "C0BHRM7CT6K,C0C2CSDGD24,C0BJ89Z6DNW,C0BJ0QK5T35",
+          "SLACK_MCP_ATTACHMENT_TOOL": "true"
+        },
+        "timeout": {
+          "startup": 60000,
+          "catalog": 60000
+        }
+      },
+      "browse": {
+        "type": "local",
+        "command": [
+          "/Users/nick/.local/bin/browse",
+          "mcp"
+        ],
+        "cwd": "/Users/nick",
+        "pool": true,
+        "environment": {
+          "OPENCODE_BROWSER_RUNTIME": "auto-update"
+        }
+      },
+      // Supabase project tools (docs, database, debugging, branching). Auth is OAuth:
+      // `opencode mcp auth supabase`.
+      "supabase": {
+        "type": "remote",
+        "url": "https://mcp.supabase.com/mcp?project_ref=cfyelmzuuwqadnwxcxkv&features=docs%2Caccount%2Cdatabase%2Cdebugging%2Cdevelopment%2Cfunctions%2Cbranching%2Cfeedback%2Cnotebooks"
+      }
+    }
+  }
+}

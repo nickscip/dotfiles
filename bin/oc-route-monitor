@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Live audit of OpenCode model routing.
+
+Reads the NDJSON written by the opencode.route-audit server plugin
+(~/.config/opencode/plugins/route-audit) and checks every model request
+against the routing policy in ~/.config/opencode/opencode.jsonc:
+
+  main (build/plan)    -> opencode-go/deepseek-v4.1-flash
+  subagents            -> openrouter/deepseek/deepseek-v4.1-flash-1017
+                          general=#high, explore=#low
+  title/compaction     -> openrouter/deepseek/deepseek-v4.1-flash-1017
+  OpenRouter requests  -> provider order DeepInfra,Cohere,Relace,DeepSeek
+                          with allow_fallbacks=true
+
+Non-2xx responses are reported as they happen, and the OpenRouter account
+usage delta for the run is printed at the end.
+
+Usage:
+  oc-route-monitor                     follow new requests
+  oc-route-monitor --since 30          replay the last 30 minutes, then follow
+  oc-route-monitor --since 30 --once   replay and exit
+"""
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+import time
+import urllib.request
+
+HOME = os.path.expanduser("~")
+LOG_DEFAULT = f"{HOME}/.local/state/opencode/route-audit.jsonl"
+DB_DEFAULT = f"{HOME}/.local/share/opencode/opencode.db"
+
+MAIN = ("opencode-go", "deepseek-v4.1-flash")
+SUB = ("openrouter", "deepseek/deepseek-v4.1-flash-1017")
+TITLE = ("openrouter", "deepseek/deepseek-v4.1-flash-1017")
+COMPACT = ("opencode-go", "deepseek-v4-pro")
+ORDER = ["DeepInfra", "Cohere", "Relace", "DeepSeek"]
+AGENT_VARIANT = {"general": "high", "explore": "low"}
+
+use_color = sys.stdout.isatty()
+
+
+def c(text, code):
+    return f"\033[{code}m{text}\033[0m" if use_color else text
+
+
+class Sessions:
+    def __init__(self, path):
+        self.cache = {}
+        try:
+            self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        except sqlite3.Error:
+            self.db = None
+
+    def parent(self, session_id):
+        if session_id in self.cache:
+            return self.cache[session_id]
+        parent = None
+        if self.db is not None and session_id:
+            try:
+                row = self.db.execute(
+                    "select parent_id from session_v2 where id = ?", (session_id,)
+                ).fetchone()
+                parent = row[0] if row else None
+            except sqlite3.Error:
+                parent = None
+        self.cache[session_id] = parent
+        return parent
+
+
+def openrouter_key(db_path):
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        row = con.execute(
+            "select json_extract(value,'$.key') from credential where integration_id='openrouter'"
+        ).fetchone()
+        return row[0] if row else None
+    except sqlite3.Error:
+        return None
+
+
+def openrouter_usage(key):
+    if not key:
+        return None
+    try:
+        req = urllib.request.Request(
+            "https://openrouter.ai/api/v1/key",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as res:
+            data = json.load(res).get("data") or {}
+        return data.get("usage")
+    except Exception:
+        return None
+
+
+def effort_of(body):
+    if not body:
+        return None
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, dict) and reasoning.get("effort"):
+        return reasoning["effort"]
+    for key in ("reasoning_effort", "reasoningEffort"):
+        if body.get(key):
+            return body[key]
+    return None
+
+
+def role_of(record, sessions):
+    kind = record.get("kind") or "?"
+    if kind == "title":
+        return "title"
+    if kind == "compaction":
+        return "compact"
+    if kind == "generate":
+        return "generate"
+    return "sub" if sessions.parent(record.get("sessionID")) else "main"
+
+
+def expected(role):
+    return {"main": MAIN, "sub": SUB, "title": TITLE, "compact": COMPACT}.get(role)
+
+
+def check_request(record, sessions):
+    role = role_of(record, sessions)
+    agent = record.get("agent") or "?"
+    model = record.get("model") or {}
+    provider = model.get("providerID") or "?"
+    model_id = model.get("id") or "?"
+    variant = model.get("variant")
+    body = record.get("body") or {}
+    problems = []
+
+    exp = expected(role)
+    if exp and (provider, model_id) != exp:
+        problems.append(f"expected {exp[0]}/{exp[1]}, got {provider}/{model_id}")
+
+    if provider == "openrouter":
+        routing = body.get("provider")
+        if not isinstance(routing, dict):
+            problems.append("request has no provider routing body")
+        else:
+            if routing.get("order") != ORDER:
+                problems.append(f"provider.order={routing.get('order')} != {ORDER}")
+            if routing.get("allow_fallbacks") is not True:
+                problems.append("allow_fallbacks is not true")
+
+    effort = effort_of(body)
+    if role == "sub":
+        want = AGENT_VARIANT.get(agent)
+        if want and effort != want:
+            problems.append(f"expected effort {want} for {agent}, got {effort}")
+    elif role == "title" and effort not in (None, "none", "low"):
+        problems.append(f"unexpected effort {effort} for {role}")
+
+    detail = [f"{provider}/{model_id}"]
+    if variant:
+        detail.append(f"#{variant}")
+    if effort:
+        detail.append(f"effort={effort}")
+    routing = body.get("provider")
+    if isinstance(routing, dict) and routing.get("order"):
+        detail.append("order=" + ",".join(routing["order"]))
+    if record.get("bodyError"):
+        detail.append(f"({record['bodyError']})")
+    return role, problems, " ".join(detail), agent
+
+
+def emit(record, sessions, state):
+    if record.get("event") == "response":
+        status = record.get("status")
+        if isinstance(status, int) and status >= 400:
+            state["http_errors"] += 1
+            url = record.get("url") or "?"
+            retry = f" retry-after={record['retryAfter']}" if record.get("retryAfter") else ""
+            print(c(f"!! HTTP {status} {url}{retry}", "31"), flush=True)
+        elif isinstance(status, int):
+            state["http_ok"] += 1
+        return
+
+    role, problems, detail, agent = check_request(record, sessions)
+    when = time.strftime("%H:%M:%S", time.localtime((record.get("at") or 0) / 1000))
+    status = c("OK  ", "32") if not problems else c("FAIL", "31")
+    print(f"{when} {status} {role:7} {agent[:10]:10} {detail}", flush=True)
+    for problem in problems:
+        print(c(f"           !! {problem}", "31"), flush=True)
+    state["requests"] += 1
+    state["roles"][role] = state["roles"].get(role, 0) + 1
+    state["violations"] += bool(problems)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--log", default=LOG_DEFAULT)
+    ap.add_argument("--db", default=DB_DEFAULT)
+    ap.add_argument("--since", type=int, default=0, help="replay the last N minutes")
+    ap.add_argument("--once", action="store_true", help="do not follow")
+    args = ap.parse_args()
+
+    if not os.path.exists(args.log):
+        print(f"audit log not found: {args.log}", file=sys.stderr)
+        print("restart the service so the route-audit plugin loads.", file=sys.stderr)
+        return 1
+
+    sessions = Sessions(args.db)
+    key = openrouter_key(args.db)
+    start_usage = openrouter_usage(key)
+    state = {"requests": 0, "violations": 0, "http_ok": 0, "http_errors": 0, "roles": {}}
+
+    print(f"route audit: {args.log}")
+    print(f"  main build/plan -> {MAIN[0]}/{MAIN[1]}")
+    print(f"  subagents       -> {SUB[0]}/{SUB[1]}  general=#high explore=#low")
+    print(f"  title           -> {TITLE[0]}/{TITLE[1]}")
+    print(f"  compaction      -> {COMPACT[0]}/{COMPACT[1]} (high)")
+    print(f"  openrouter order-> {', '.join(ORDER)} (fallbacks on)")
+    if start_usage is not None:
+        print(f"  openrouter usage before: ${start_usage:.6f}")
+    print()
+
+    with open(args.log, "r", encoding="utf-8", errors="replace") as fh:
+        if args.since > 0:
+            cutoff = time.time() - args.since * 60
+            for line in fh:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if (record.get("at") or 0) / 1000 >= cutoff:
+                    emit(record, sessions, state)
+        else:
+            fh.seek(0, os.SEEK_END)
+
+        if not args.once:
+            print(c("watching... (ctrl-c to summarize)", "2"), flush=True)
+            pending = ""
+            try:
+                while True:
+                    chunk = fh.read()
+                    if not chunk:
+                        time.sleep(0.4)
+                        continue
+                    pending += chunk
+                    while "\n" in pending:
+                        line, pending = pending.split("\n", 1)
+                        if not line.strip():
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        emit(record, sessions, state)
+            except KeyboardInterrupt:
+                print()
+
+    if start_usage is not None:
+        end_usage = openrouter_usage(key)
+        if end_usage is not None:
+            print(f"openrouter usage after:  ${end_usage:.6f}  (spent ${end_usage - start_usage:.6f})")
+
+    print()
+    print("summary:")
+    for role in sorted(state["roles"]):
+        print(f"  {role:8} {state['roles'][role]}")
+    print(f"  requests {state['requests']}  responses {state['http_ok'] + state['http_errors']}"
+          f"  http errors {state['http_errors']}")
+    print(c(f"violations: {state['violations']}", "31") if state["violations"] else c("violations: 0", "32"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
