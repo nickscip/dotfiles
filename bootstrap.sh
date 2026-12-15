@@ -38,10 +38,6 @@ done
 GIT_ALIASES="~/Developer/Personal/dotfiles/git/aliases.gitconfig"
 git config --global --get-all include.path | grep -qxF "$GIT_ALIASES" || git config --global --add include.path "$GIT_ALIASES"
 
-# Rex is the main terminal now. Remove the Ghostty session-restore agents a previous
-# run installed so they don't reopen Ghostty at login and fight Rex's own session restore.
-"$DOTFILES/bin/ghostty-sessions" uninstall
-
 # Make Rex the default handler for executables and shell scripts (Finder's "Open With").
 for type in public.unix-executable public.shell-script com.apple.terminal.shell-script; do
   duti -s com.superlogical.rex "$type" all
