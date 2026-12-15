@@ -297,4 +297,4 @@ export PATH=/Users/nick/.perfect/bin:$PATH
 
 # added by the peach installer; delete this block to remove peach from your shell
 export PATH="/Users/nick/.local/bin:$PATH"
-eval "$(command peach __shell-init zsh)"
+command -v peach >/dev/null && eval "$(command peach __shell-init zsh)"
