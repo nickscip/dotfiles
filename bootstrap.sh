@@ -28,7 +28,7 @@ mkdir -p "$HOME/Developer/Work"
 
 # Link app configs into ~/.config (an existing real folder is moved aside to <name>.bak)
 mkdir -p "$HOME/.config"
-for dir in atuin fish gh-copilot ghostty thefuck; do
+for dir in atuin fish gh-copilot ghostty rex thefuck; do
   target="$HOME/.config/$dir"
   [ -d "$target" ] && [ ! -L "$target" ] && mv "$target" "$target.bak"
   ln -sfn "$DOTFILES/$dir" "$target"
@@ -38,10 +38,14 @@ done
 GIT_ALIASES="~/Developer/Personal/dotfiles/git/aliases.gitconfig"
 git config --global --get-all include.path | grep -qxF "$GIT_ALIASES" || git config --global --add include.path "$GIT_ALIASES"
 
-# Save Ghostty layout + Claude sessions every 5 min; resume them after a reboot
-mkdir -p "$HOME/.local/bin"
-ln -sf "$DOTFILES/bin/ghostty-sessions" "$HOME/.local/bin/ghostty-sessions"
-"$DOTFILES/bin/ghostty-sessions" install
+# Rex is the main terminal now. Remove the Ghostty session-restore agents a previous
+# run installed so they don't reopen Ghostty at login and fight Rex's own session restore.
+"$DOTFILES/bin/ghostty-sessions" uninstall
+
+# Make Rex the default handler for executables and shell scripts (Finder's "Open With").
+for type in public.unix-executable public.shell-script com.apple.terminal.shell-script; do
+  duti -s com.superlogical.rex "$type" all
+done
 
 # Neovim config lives in its own repo
 [ -d "$HOME/.config/nvim" ] || git clone git@github.com:nickscip/nvim.git "$HOME/.config/nvim"

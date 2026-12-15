@@ -7,6 +7,7 @@ resume those sessions after a reboot.
   ghostty-sessions restore --force [--dry-run]
   ghostty-sessions status                show the last snapshot
   ghostty-sessions install               write and load the launchd agents
+  ghostty-sessions uninstall             unload and remove the launchd agents
   ghostty-sessions selftest
 
 Ghostty restores the layout itself (window-save-state = always in its config). If it
@@ -389,6 +390,19 @@ def install() -> int:
     return 0
 
 
+def uninstall() -> int:
+    domain = f"gui/{os.getuid()}"
+    for cmd in ("save", "restore"):
+        label = f"{LABEL}.{cmd}"
+        subprocess.run(["launchctl", "bootout", f"{domain}/{label}"],
+                       capture_output=True)
+        plist = AGENTS / f"{label}.plist"
+        if plist.exists():
+            plist.unlink()
+            print(f"removed {plist}")
+    return 0
+
+
 def selftest() -> int:
     assert resume_args(["claude", "--dangerously-skip-permissions"]) == \
         ["--dangerously-skip-permissions"]
@@ -416,6 +430,8 @@ def main() -> int:
         return status()
     if cmd == "install":
         return install()
+    if cmd == "uninstall":
+        return uninstall()
     if cmd == "selftest":
         return selftest()
     print(__doc__)
