@@ -43,6 +43,9 @@ for type in public.unix-executable public.shell-script com.apple.terminal.shell-
   duti -s com.superlogical.rex "$type" all
 done
 
+# Install Rex's agent skill and hook; the hook is what lets Claude Code resume after a restart
+rex skill setup
+
 # Neovim config lives in its own repo
 [ -d "$HOME/.config/nvim" ] || git clone git@github.com:nickscip/nvim.git "$HOME/.config/nvim"
 # Install plugins at their locked versions, then the LSP servers
